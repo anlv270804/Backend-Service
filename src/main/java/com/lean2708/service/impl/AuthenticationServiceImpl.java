@@ -1,0 +1,96 @@
+package com.lean2708.service.impl;
+
+import com.lean2708.controller.request.SignInRequest;
+import com.lean2708.controller.response.TokenResponse;
+import com.lean2708.exception.ForBiddenException;
+import com.lean2708.exception.InvalidDataException;
+import com.lean2708.model.UserEntity;
+import com.lean2708.repository.UserRepository;
+import com.lean2708.service.AuthenticationService;
+import com.lean2708.service.JwtService;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.nio.file.AccessDeniedException;
+import java.util.ArrayList;
+import java.util.List;
+
+import static com.lean2708.common.TokenType.REFRESH_TOKEN;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j(topic = "AUTHENTICATION-SERVICE")
+public class AuthenticationServiceImpl implements AuthenticationService {
+
+    private final UserRepository userRepository;
+    private final AuthenticationManager authenticationManager;
+    private final JwtService jwtService;
+
+    @Override
+    public TokenResponse getAccessToken(SignInRequest request) throws AccessDeniedException {
+        log.info("Get access token");
+
+
+        List<String> authorities = new ArrayList<>();
+        try{
+            // check username password (dua vao AuthenticationProvider => UserDetailsService )
+            Authentication authentication = authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(request.getUsername(), request.getPassword()));
+
+            log.info("isAuthenticated = {} ", authentication.isAuthenticated());
+            log.info("Authorities : {}", authentication.getAuthorities().toString());
+
+            SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        } catch (AuthenticationException e){
+            log.error("Login fail, message : {}", e.getMessage());
+
+            throw new AccessDeniedException(e.getMessage());
+        }
+
+        String accessToken = jwtService.generateAccessToken( request.getUsername(), authorities);
+        String refreshToken = jwtService.generateRefreshToken( request.getUsername(), authorities);
+
+        return TokenResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(refreshToken)
+                .build();
+    }
+
+    @Override
+    public TokenResponse getRefreshToken(String refreshToken) {
+        log.info("Get refresh token");
+
+        if (!StringUtils.hasLength(refreshToken)) {
+            throw new InvalidDataException("Token must be not blank");
+        }
+        try {
+            // Verify token
+            String username = jwtService.extractUsername(refreshToken, REFRESH_TOKEN);
+
+            // check user is active or inactivated
+            UserEntity user = userRepository.findByUsername(username);
+
+            List<String> authorities = new ArrayList<>();
+            user.getAuthorities().forEach(authority -> authorities.add(authority.getAuthority()));
+
+            // generate new access token
+            String accessToken = jwtService.generateAccessToken(user.getUsername(), authorities);
+
+            return TokenResponse.builder().accessToken(accessToken).refreshToken(refreshToken).build();
+
+        } catch (Exception e) {
+            log.error("Access denied! errorMessage: {}", e.getMessage());
+            throw new ForBiddenException(e.getMessage());
+        }
+    }
+}
