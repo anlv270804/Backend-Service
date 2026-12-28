@@ -2,7 +2,7 @@ name: Oracle Auto Apply
 
 on:
   schedule:
-    - cron: '15,45 * * * *'
+    - cron: '13,33,53 * * * *'
   workflow_dispatch:
 
 permissions:
