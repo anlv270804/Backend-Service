@@ -1,0 +1,67 @@
+name: Oracle Auto Apply
+
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-auto-apply
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      OCI_CLI_USER: ${{ secrets.OCI_USER }}
+      OCI_CLI_TENANCY: ${{ secrets.OCI_TENANCY }}
+      OCI_CLI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+      OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_PRIVATE_KEY }}
+      OCI_CLI_REGION: ap-singapore-1
+      STACK_ID: ${{ secrets.OCI_STACK_ID }}
+
+    steps:
+      - name: Install OCI CLI
+        run: pip install oci-cli
+
+      - name: Check and apply Oracle Stack
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          JOBS=$(oci resource-manager job list \
+            --stack-id "$STACK_ID" --all)
+
+          SUCCESS=$(echo "$JOBS" | jq '
+            [.data[] | select(
+              .operation == "APPLY" and
+              ."lifecycle-state" == "SUCCEEDED"
+            )] | length')
+
+          if [ "$SUCCESS" -gt 0 ]; then
+            echo "VPS already created. Skip."
+            exit 0
+          fi
+
+          ACTIVE=$(echo "$JOBS" | jq '
+            [.data[] | select(
+              ."lifecycle-state" == "ACCEPTED" or
+              ."lifecycle-state" == "IN_PROGRESS" or
+              ."lifecycle-state" == "CANCELING"
+            )] | length')
+
+          if [ "$ACTIVE" -gt 0 ]; then
+            echo "Another job is running. Skip."
+            exit 0
+          fi
+
+          echo "Submitting Oracle Apply job..."
+
+          oci resource-manager job create-apply-job \
+            --stack-id "$STACK_ID" \
+            --execution-plan-strategy AUTO_APPROVED
