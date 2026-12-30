@@ -1,8 +1,7 @@
+
 name: Oracle Auto Apply
 
 on:
-  schedule:
-    - cron: '13,33,53 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -25,6 +24,13 @@ jobs:
       OCI_CLI_REGION: ap-singapore-1
       STACK_ID: ${{ secrets.OCI_STACK_ID }}
 
+      GMAIL_USERNAME: ${{ secrets.GMAIL_USERNAME }}
+      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+      EMAIL_RECEIVER: lean270804@gmail.com
+
+      GH_TOKEN: ${{ secrets.GH_NOTIFICATION_TOKEN }}
+      INSTANCE_NAME: anjava-server
+
     steps:
       - name: Install OCI CLI
         run: pip install oci-cli
@@ -44,7 +50,106 @@ jobs:
             )] | length')
 
           if [ "$SUCCESS" -gt 0 ]; then
-            echo "VPS already created. Skip."
+            echo "Oracle Apply succeeded."
+
+            COMPARTMENT_ID=$(oci resource-manager stack get \
+              --stack-id "$STACK_ID" \
+              --query 'data."compartment-id"' \
+              --raw-output)
+
+            INSTANCES=$(oci compute instance list \
+              --compartment-id "$COMPARTMENT_ID" \
+              --display-name "$INSTANCE_NAME" \
+              --lifecycle-state RUNNING \
+              --all)
+
+            INSTANCE=$(echo "$INSTANCES" | jq -c '.data[0] // empty')
+
+            if [ -z "$INSTANCE" ]; then
+              echo "Waiting for VPS to become RUNNING."
+              exit 0
+            fi
+
+            INSTANCE_ID=$(echo "$INSTANCE" | jq -r '.id')
+
+            NOTIFIED=$(gh variable list \
+              --repo "$GITHUB_REPOSITORY" \
+              --json name,value \
+              --jq '.[] | select(.name == "ORACLE_NOTIFIED_INSTANCE") | .value')
+
+            if [ "$NOTIFIED" = "$INSTANCE_ID" ]; then
+              echo "Email already sent. Skip."
+              exit 0
+            fi
+
+            export VPS_NAME=$(echo "$INSTANCE" | jq -r '."display-name"')
+            export VPS_SHAPE=$(echo "$INSTANCE" | jq -r '.shape')
+            export VPS_CPU=$(echo "$INSTANCE" | jq -r '."shape-config".ocpus')
+            export VPS_RAM=$(echo "$INSTANCE" | jq -r '."shape-config"."memory-in-gbs"')
+
+            export VPS_IP=$(oci compute instance list-vnics \
+              --instance-id "$INSTANCE_ID" \
+              --query 'data[0]."public-ip"' \
+              --raw-output)
+
+            python <<'PY'
+          import os
+          import smtplib
+          import ssl
+          from email.message import EmailMessage
+          from datetime import datetime, timezone, timedelta
+
+          username = os.environ["GMAIL_USERNAME"]
+          password = os.environ["GMAIL_APP_PASSWORD"]
+          receiver = os.environ["EMAIL_RECEIVER"]
+
+          now = datetime.now(
+              timezone(timedelta(hours=7))
+          ).strftime("%d/%m/%Y %H:%M:%S")
+
+          msg = EmailMessage()
+          msg["Subject"] = "SUCCESS - Oracle VPS Created!"
+          msg["From"] = username
+          msg["To"] = receiver
+
+          msg.set_content(f"""
+          CHÚC MỪNG! ORACLE VPS ĐÃ ĐƯỢC TẠO THÀNH CÔNG.
+
+          Thông tin VPS:
+          ----------------------------------------
+          Instance: {os.environ['VPS_NAME']}
+          Region: Singapore
+          Shape: {os.environ['VPS_SHAPE']}
+          CPU: {os.environ['VPS_CPU']} OCPU
+          RAM: {os.environ['VPS_RAM']} GB
+          Public IP: {os.environ['VPS_IP']}
+          Status: RUNNING
+          Time: {now} (Vietnam)
+          ----------------------------------------
+
+          Oracle Console:
+          https://cloud.oracle.com/compute/instances?region=ap-singapore-1
+
+          Hãy tắt cron-job.org sau khi nhận được email này.
+          """)
+
+          with smtplib.SMTP_SSL(
+              "smtp.gmail.com",
+              465,
+              context=ssl.create_default_context(),
+              timeout=30
+          ) as smtp:
+              smtp.login(username, password)
+              smtp.send_message(msg)
+
+          print("Email notification sent successfully.")
+          PY
+
+            gh variable set ORACLE_NOTIFIED_INSTANCE \
+              --body "$INSTANCE_ID" \
+              --repo "$GITHUB_REPOSITORY"
+
+            echo "VPS created. Notification saved."
             exit 0
           fi
 
